@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Testing & OS
+.pytest_cache/
+.DS_Store
