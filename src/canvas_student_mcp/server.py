@@ -82,6 +82,9 @@ async def get_course_syllabus(
 ) -> dict[str, Any]:
     """Fetch a course's Canvas syllabus converted to clean Markdown.
 
+    If the syllabus page is empty or very short (e.g. "See attached PDF"),
+    also searches the course's Files for attached syllabus documents.
+
     `course` accepts a Canvas ID, full course code, short code (e.g. "MAT237"),
     course number (e.g. "237"), or course name.
     """
@@ -96,10 +99,36 @@ async def get_course_syllabus(
         raise ToolError(str(exc)) from exc
 
     syllabus_md = html_to_markdown(raw.get("syllabus_body"))
+    attached_files: list[dict[str, Any]] = []
+
+    # Many courses leave syllabus_body blank or write "See attached PDF" and upload a file instead.
+    if len(syllabus_md) < 300:
+        try:
+            raw_files = await app.client.get_paginated(
+                f"/courses/{resolved.id}/files",
+                params={"search_term": "syllabus"},
+            )
+            attached_files = [
+                {
+                    "id": str(f.get("id", "")),
+                    "display_name": f.get("display_name"),
+                    "content_type": f.get("content-type"),
+                    "size_bytes": f.get("size"),
+                    "updated_at": f.get("updated_at"),
+                    "url": f.get("url"),
+                }
+                for f in raw_files
+            ]
+        except CanvasAPIError as exc:
+            # Professors frequently disable the Files tab (403); degrade cleanly here.
+            if exc.status_code != 403:
+                raise ToolError(str(exc)) from exc
+
     return {
         "course": asdict(resolved),
         "has_syllabus": bool(syllabus_md),
-        "syllabus_markdown": syllabus_md or "No syllabus posted on Canvas for this course.",
+        "syllabus_markdown": syllabus_md or "No inline syllabus posted on Canvas for this course.",
+        "attached_syllabus_files": attached_files,
     }
 
 
