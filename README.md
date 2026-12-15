@@ -10,7 +10,10 @@ General-purpose Canvas MCP servers expose 100+ thin REST wrappers that crowd the
 MCP Host (Antigravity / Claude Desktop / Course Learning Harness)
         │  stdio (JSON-RPC)
         ▼
-  server.py        8 read-only Tools + 1 Resource + 2 Prompts
+  server.py        Thin MCP adapter (8 Tools + 1 Resource + 2 Prompts)
+        │
+        ▼
+  service.py       CanvasService (student workflows, MCP-agnostic)
         │
   ┌─────┴──────────────────┐
   ▼                        ▼
