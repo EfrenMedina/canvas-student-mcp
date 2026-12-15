@@ -44,7 +44,7 @@ mcp = MCPServer(
     name="canvas-student-mcp",
     instructions=(
         "Read-only student interface to Canvas LMS. "
-        "Use these tools to inspect your courses, syllabi, deadlines, and announcements."
+        "Use summary tools for overviews and detail tools with item IDs for full content."
     ),
     lifespan=app_lifespan,
 )
@@ -140,11 +140,11 @@ async def get_study_briefing(
     ctx: Context,
     days: int = 7,
 ) -> dict[str, Any]:
-    """Summarize upcoming work, missing submissions, and recent announcements.
+    """Summarize upcoming work, missing submissions, and recent announcement titles.
 
     Combines Canvas planner items (next `days` days), missing submissions,
-    and announcements posted in the past `days` days into one structured briefing.
-    Use item IDs with detail tools when you need full uncapped descriptions.
+    and announcements posted in the past `days` days into one compact briefing.
+    Use `get_assignment_details` or `get_course_announcements` when you need full text.
     """
     if not 1 <= days <= 30:
         raise ToolError("`days` must be between 1 and 30.")
@@ -223,7 +223,6 @@ async def get_study_briefing(
             "title": item.get("title"),
             "posted_at": item.get("posted_at"),
             "updated_at": item.get("last_reply_at") or item.get("posted_at"),
-            "preview_markdown": html_to_markdown(item.get("message"), max_chars=500),
         }
         for item in raw_announcements
     ]
@@ -237,6 +236,275 @@ async def get_study_briefing(
         "upcoming": upcoming,
         "missing_submissions": missing,
         "recent_announcements": announcements,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_course_modules(
+    ctx: Context,
+    course: str,
+) -> dict[str, Any]:
+    """List a course's modules and their items (lectures, files, pages, assignments, quizzes)."""
+    app = _get_app(ctx)
+    try:
+        resolved = await app.resolver.resolve(course)
+        raw_modules = await app.client.get_paginated(
+            f"/courses/{resolved.id}/modules",
+            params={"include[]": "items"},
+        )
+    except (CourseResolutionError, CanvasAPIError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    modules = [
+        {
+            "module_id": str(mod.get("id", "")),
+            "name": mod.get("name"),
+            "position": mod.get("position"),
+            "unlock_at": mod.get("unlock_at"),
+            "items": [
+                {
+                    "item_id": str(item.get("id", "")),
+                    "title": item.get("title"),
+                    "type": item.get("type"),
+                    "content_id": (
+                        str(item["content_id"]) if item.get("content_id") is not None else None
+                    ),
+                    "html_url": item.get("html_url"),
+                    "external_url": item.get("external_url"),
+                }
+                for item in (mod.get("items") or [])
+            ],
+        }
+        for mod in raw_modules
+    ]
+
+    return {
+        "course": asdict(resolved),
+        "module_count": len(modules),
+        "modules": modules,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_assignment_details(
+    ctx: Context,
+    course: str,
+    assignment_id: str,
+) -> dict[str, Any]:
+    """Fetch full uncapped Markdown instructions, rubric, and your submission status for one assignment."""
+    app = _get_app(ctx)
+    try:
+        resolved = await app.resolver.resolve(course)
+        raw = await app.client.get(
+            f"/courses/{resolved.id}/assignments/{assignment_id}",
+            params={"include[]": "submission"},
+        )
+    except (CourseResolutionError, CanvasAPIError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    sub = raw.get("submission") or {}
+    rubric = [
+        {
+            "description": criterion.get("description"),
+            "points": criterion.get("points"),
+            "long_description": html_to_markdown(criterion.get("long_description")),
+        }
+        for criterion in (raw.get("rubric") or [])
+    ]
+
+    return {
+        "course": asdict(resolved),
+        "assignment_id": str(raw.get("id", assignment_id)),
+        "name": raw.get("name"),
+        "due_at": raw.get("due_at"),
+        "updated_at": raw.get("updated_at"),
+        "points_possible": raw.get("points_possible"),
+        "submission_types": raw.get("submission_types") or [],
+        "description_markdown": html_to_markdown(raw.get("description")),
+        "rubric": rubric,
+        "my_submission": {
+            "workflow_state": sub.get("workflow_state"),
+            "submitted_at": sub.get("submitted_at"),
+            "score": sub.get("score"),
+            "grade": sub.get("grade"),
+            "late": bool(sub.get("late")),
+            "missing": bool(sub.get("missing")),
+        },
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_course_announcements(
+    ctx: Context,
+    course: str,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Fetch full uncapped Markdown announcements for a single course (author PII stripped)."""
+    if not 1 <= limit <= 50:
+        raise ToolError("`limit` must be between 1 and 50.")
+
+    app = _get_app(ctx)
+    try:
+        resolved = await app.resolver.resolve(course)
+        raw_announcements = await app.client.get(
+            "/announcements",
+            params={
+                "context_codes[]": [f"course_{resolved.id}"],
+                "per_page": limit,
+            },
+        )
+    except (CourseResolutionError, CanvasAPIError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    items = raw_announcements if isinstance(raw_announcements, list) else []
+    announcements = [
+        {
+            "announcement_id": str(item.get("id", "")),
+            "title": item.get("title"),
+            "posted_at": item.get("posted_at"),
+            "updated_at": item.get("last_reply_at") or item.get("posted_at"),
+            "message_markdown": html_to_markdown(item.get("message")),
+        }
+        for item in items[:limit]
+    ]
+
+    return {
+        "course": asdict(resolved),
+        "count": len(announcements),
+        "announcements": announcements,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_my_grades_summary(
+    ctx: Context,
+    course: str | None = None,
+) -> dict[str, Any]:
+    """Fetch your current grades.
+
+    - If `course` is omitted: returns overall current/final scores across all active courses.
+    - If `course` is provided: returns per-assignment scores and submission status for that course.
+    """
+    app = _get_app(ctx)
+    try:
+        if course is None:
+            raw_courses = await app.client.get_paginated(
+                "/courses",
+                params={
+                    "enrollment_state": "active",
+                    "include[]": ["total_scores", "term"],
+                },
+            )
+            summaries = []
+            for raw in raw_courses:
+                if "id" not in raw or not (raw.get("course_code") or raw.get("name")):
+                    continue
+                student_enrollment = next(
+                    (
+                        e
+                        for e in (raw.get("enrollments") or [])
+                        if e.get("type") == "student"
+                    ),
+                    {},
+                )
+                summaries.append(
+                    {
+                        "course_id": str(raw["id"]),
+                        "course_code": str(raw.get("course_code", "")),
+                        "name": str(raw.get("name", "")),
+                        "term": (raw.get("term") or {}).get("name"),
+                        "current_score": student_enrollment.get("computed_current_score"),
+                        "current_grade": student_enrollment.get("computed_current_grade"),
+                        "final_score": student_enrollment.get("computed_final_score"),
+                        "final_grade": student_enrollment.get("computed_final_grade"),
+                    }
+                )
+            return {
+                "scope": "all_active_courses",
+                "count": len(summaries),
+                "courses": summaries,
+            }
+
+        resolved = await app.resolver.resolve(course)
+        raw_assignments = await app.client.get_paginated(
+            f"/courses/{resolved.id}/assignments",
+            params={"include[]": "submission"},
+        )
+    except (CourseResolutionError, CanvasAPIError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    assignments = []
+    for item in raw_assignments:
+        sub = item.get("submission") or {}
+        assignments.append(
+            {
+                "assignment_id": str(item.get("id", "")),
+                "name": item.get("name"),
+                "due_at": item.get("due_at"),
+                "points_possible": item.get("points_possible"),
+                "score": sub.get("score"),
+                "grade": sub.get("grade"),
+                "workflow_state": sub.get("workflow_state"),
+                "missing": bool(sub.get("missing")),
+                "late": bool(sub.get("late")),
+            }
+        )
+
+    return {
+        "scope": "course_assignments",
+        "course": asdict(resolved),
+        "count": len(assignments),
+        "assignments": assignments,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def list_course_files(
+    ctx: Context,
+    course: str,
+    search: str | None = None,
+) -> dict[str, Any]:
+    """List downloadable files in a course with IDs, sizes, and updated_at timestamps.
+
+    Optional `search` filters filenames via Canvas's search_term parameter.
+    """
+    app = _get_app(ctx)
+    try:
+        resolved = await app.resolver.resolve(course)
+        params: dict[str, Any] = {}
+        if search and search.strip():
+            params["search_term"] = search.strip()
+        raw_files = await app.client.get_paginated(
+            f"/courses/{resolved.id}/files",
+            params=params,
+        )
+    except CourseResolutionError as exc:
+        raise ToolError(str(exc)) from exc
+    except CanvasAPIError as exc:
+        if exc.status_code == 403:
+            raise ToolError(
+                f"Files tab is disabled for {resolved.course_code} on Canvas; "
+                "try get_course_modules instead."
+            ) from exc
+        raise ToolError(str(exc)) from exc
+
+    files = [
+        {
+            "file_id": str(f.get("id", "")),
+            "display_name": f.get("display_name"),
+            "filename": f.get("filename"),
+            "content_type": f.get("content-type"),
+            "size_bytes": f.get("size"),
+            "updated_at": f.get("updated_at"),
+            "url": f.get("url"),
+        }
+        for f in raw_files
+    ]
+
+    return {
+        "course": asdict(resolved),
+        "count": len(files),
+        "files": files,
     }
 
 
