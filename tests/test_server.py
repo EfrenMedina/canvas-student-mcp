@@ -13,7 +13,7 @@ from canvas_student_mcp.course_resolver import CourseResolver
 from canvas_student_mcp.server import (
     AppContext,
     get_course_syllabus,
-    get_weekly_briefing,
+    get_study_briefing,
     list_my_courses,
     mcp,
 )
@@ -110,13 +110,13 @@ async def test_get_course_syllabus_inline_markdown_skips_file_search(
 
     assert result["has_syllabus"] is True
     assert "## Grading" in result["syllabus_markdown"]
-    assert result["attached_syllabus_files"] == []
+    assert result["candidate_course_files"] == []
     assert files_route.call_count == 0
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_get_course_syllabus_falls_back_to_attached_pdf(
+async def test_get_course_syllabus_falls_back_to_candidate_files(
     test_settings: Settings,
 ) -> None:
     respx.get("https://canvas.test/api/v1/courses", params=COURSES_PARAMS).mock(
@@ -132,14 +132,14 @@ async def test_get_course_syllabus_falls_back_to_attached_pdf(
     )
     respx.get(
         "https://canvas.test/api/v1/courses/101/files",
-        params={"search_term": "syllabus", "per_page": "100"},
+        params={"per_page": "25"},
     ).mock(
         return_value=httpx.Response(
             200,
             json=[
                 {
                     "id": "9001",
-                    "display_name": "MAT237_Syllabus_2026.pdf",
+                    "display_name": "MAT237_Course_Outline_2026.pdf",
                     "content-type": "application/pdf",
                     "size": 245000,
                     "updated_at": "2026-09-02T12:00:00Z",
@@ -153,8 +153,8 @@ async def test_get_course_syllabus_falls_back_to_attached_pdf(
         ctx = _make_ctx(AppContext(client=client, resolver=CourseResolver(client)))
         result = await get_course_syllabus(ctx, course="237")  # type: ignore[arg-type]
 
-    assert len(result["attached_syllabus_files"]) == 1
-    assert result["attached_syllabus_files"][0]["display_name"] == "MAT237_Syllabus_2026.pdf"
+    assert len(result["candidate_course_files"]) == 1
+    assert result["candidate_course_files"][0]["display_name"] == "MAT237_Course_Outline_2026.pdf"
 
 
 @pytest.mark.asyncio
@@ -171,7 +171,7 @@ async def test_get_course_syllabus_handles_403_files_tab_disabled(
     ).mock(return_value=httpx.Response(200, json={"id": "101", "syllabus_body": None}))
     respx.get(
         "https://canvas.test/api/v1/courses/101/files",
-        params={"search_term": "syllabus", "per_page": "100"},
+        params={"per_page": "25"},
     ).mock(return_value=httpx.Response(403, text="Files tab disabled"))
 
     async with CanvasClient(test_settings) as client:
@@ -179,7 +179,7 @@ async def test_get_course_syllabus_handles_403_files_tab_disabled(
         result = await get_course_syllabus(ctx, course="mat237")  # type: ignore[arg-type]
 
     assert result["has_syllabus"] is False
-    assert result["attached_syllabus_files"] == []
+    assert result["candidate_course_files"] == []
 
 
 @pytest.mark.asyncio
@@ -201,7 +201,7 @@ async def test_get_course_syllabus_ambiguous_raises_tool_error(
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_get_weekly_briefing_combines_all_three_sources(
+async def test_get_study_briefing_combines_all_three_sources(
     test_settings: Settings,
 ) -> None:
     respx.get("https://canvas.test/api/v1/courses", params=COURSES_PARAMS).mock(
@@ -213,6 +213,7 @@ async def test_get_weekly_briefing_combines_all_three_sources(
             json=[
                 {
                     "course_id": "101",
+                    "plannable_id": "777",
                     "plannable_type": "assignment",
                     "plannable_date": "2026-12-18T23:59:00Z",
                     "plannable": {"title": "Problem Set 8", "points_possible": 20},
@@ -240,6 +241,7 @@ async def test_get_weekly_briefing_combines_all_three_sources(
             200,
             json=[
                 {
+                    "id": "888",
                     "context_code": "course_101",
                     "title": "Final Exam Rooms",
                     "posted_at": "2026-12-13T15:00:00Z",
@@ -252,13 +254,15 @@ async def test_get_weekly_briefing_combines_all_three_sources(
 
     async with CanvasClient(test_settings) as client:
         ctx = _make_ctx(AppContext(client=client, resolver=CourseResolver(client)))
-        result = await get_weekly_briefing(ctx, days=7)  # type: ignore[arg-type]
+        result = await get_study_briefing(ctx, days=7)  # type: ignore[arg-type]
 
     assert result["upcoming_count"] == 1
     assert result["upcoming"][0]["course_code"] == "MAT237Y1 Y"
+    assert result["upcoming"][0]["item_id"] == "777"
     assert result["missing_count"] == 1
     assert result["missing_submissions"][0]["course_code"] == "CSC236H1F"
     assert result["announcements_count"] == 1
+    assert result["recent_announcements"][0]["announcement_id"] == "888"
     assert "**EX100**" in result["recent_announcements"][0]["preview_markdown"]
     # Privacy check: author name must not be leaked in announcement output
     assert "Prof Secret" not in str(result["recent_announcements"])
@@ -266,7 +270,7 @@ async def test_get_weekly_briefing_combines_all_three_sources(
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_get_weekly_briefing_fails_fast_on_endpoint_error(
+async def test_get_study_briefing_fails_fast_on_endpoint_error(
     test_settings: Settings,
 ) -> None:
     respx.get("https://canvas.test/api/v1/courses", params=COURSES_PARAMS).mock(
@@ -285,6 +289,6 @@ async def test_get_weekly_briefing_fails_fast_on_endpoint_error(
     async with CanvasClient(test_settings) as client:
         ctx = _make_ctx(AppContext(client=client, resolver=CourseResolver(client)))
         with pytest.raises(ToolError) as exc_info:
-            await get_weekly_briefing(ctx, days=7)  # type: ignore[arg-type]
+            await get_study_briefing(ctx, days=7)  # type: ignore[arg-type]
 
     assert "500" in str(exc_info.value)

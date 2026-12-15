@@ -82,8 +82,9 @@ async def get_course_syllabus(
 ) -> dict[str, Any]:
     """Fetch a course's Canvas syllabus converted to clean Markdown.
 
-    If the syllabus page is empty or very short (e.g. "See attached PDF"),
-    also searches the course's Files for attached syllabus documents.
+    If the inline syllabus page is empty or very short (e.g. "See attached PDF"),
+    also returns up to 25 course files so you can identify attached outlines,
+    info sheets, or syllabus PDFs regardless of filename.
 
     `course` accepts a Canvas ID, full course code, short code (e.g. "MAT237"),
     course number (e.g. "237"), or course name.
@@ -99,26 +100,28 @@ async def get_course_syllabus(
         raise ToolError(str(exc)) from exc
 
     syllabus_md = html_to_markdown(raw.get("syllabus_body"))
-    attached_files: list[dict[str, Any]] = []
+    candidate_files: list[dict[str, Any]] = []
 
-    # Many courses leave syllabus_body blank or write "See attached PDF" and upload a file instead.
+    # Many courses leave syllabus_body blank or write "See attached PDF" under names like
+    # "Course_Outline.pdf" or "Info_Sheet.pdf". Return filenames and let the caller pick.
     if len(syllabus_md) < 300:
         try:
-            raw_files = await app.client.get_paginated(
+            raw_files = await app.client.get(
                 f"/courses/{resolved.id}/files",
-                params={"search_term": "syllabus"},
+                params={"per_page": 25},
             )
-            attached_files = [
-                {
-                    "id": str(f.get("id", "")),
-                    "display_name": f.get("display_name"),
-                    "content_type": f.get("content-type"),
-                    "size_bytes": f.get("size"),
-                    "updated_at": f.get("updated_at"),
-                    "url": f.get("url"),
-                }
-                for f in raw_files
-            ]
+            if isinstance(raw_files, list):
+                candidate_files = [
+                    {
+                        "id": str(f.get("id", "")),
+                        "display_name": f.get("display_name"),
+                        "content_type": f.get("content-type"),
+                        "size_bytes": f.get("size"),
+                        "updated_at": f.get("updated_at"),
+                        "url": f.get("url"),
+                    }
+                    for f in raw_files
+                ]
         except CanvasAPIError as exc:
             # Professors frequently disable the Files tab (403); degrade cleanly here.
             if exc.status_code != 403:
@@ -128,12 +131,12 @@ async def get_course_syllabus(
         "course": asdict(resolved),
         "has_syllabus": bool(syllabus_md),
         "syllabus_markdown": syllabus_md or "No inline syllabus posted on Canvas for this course.",
-        "attached_syllabus_files": attached_files,
+        "candidate_course_files": candidate_files,
     }
 
 
 @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
-async def get_weekly_briefing(
+async def get_study_briefing(
     ctx: Context,
     days: int = 7,
 ) -> dict[str, Any]:
@@ -141,6 +144,7 @@ async def get_weekly_briefing(
 
     Combines Canvas planner items (next `days` days), missing submissions,
     and announcements posted in the past `days` days into one structured briefing.
+    Use item IDs with detail tools when you need full uncapped descriptions.
     """
     if not 1 <= days <= 30:
         raise ToolError("`days` must be between 1 and 30.")
@@ -184,9 +188,11 @@ async def get_weekly_briefing(
 
     upcoming = [
         {
+            "course_id": str(item.get("course_id", "")),
             "course_code": course_code_by_id.get(
                 str(item.get("course_id", "")), item.get("context_name", "")
             ),
+            "item_id": str(item.get("plannable_id", "")),
             "type": item.get("plannable_type"),
             "title": (item.get("plannable") or {}).get("title"),
             "due_at": item.get("plannable_date"),
@@ -198,6 +204,7 @@ async def get_weekly_briefing(
 
     missing = [
         {
+            "course_id": str(item.get("course_id", "")),
             "course_code": course_code_by_id.get(str(item.get("course_id", "")), ""),
             "assignment_id": str(item.get("id", "")),
             "title": item.get("name"),
@@ -209,11 +216,13 @@ async def get_weekly_briefing(
 
     announcements = [
         {
+            "announcement_id": str(item.get("id", "")),
             "course_code": course_code_by_id.get(
                 str(item.get("context_code", "")).removeprefix("course_"), ""
             ),
             "title": item.get("title"),
             "posted_at": item.get("posted_at"),
+            "updated_at": item.get("last_reply_at") or item.get("posted_at"),
             "preview_markdown": html_to_markdown(item.get("message"), max_chars=500),
         }
         for item in raw_announcements
