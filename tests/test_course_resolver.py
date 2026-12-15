@@ -6,7 +6,7 @@ import respx
 
 from canvas_student_mcp.client import CanvasClient
 from canvas_student_mcp.config import Settings
-from canvas_student_mcp.courses import CourseResolutionError, CourseResolver
+from canvas_student_mcp.course_resolver import CourseResolutionError, CourseResolver
 
 SAMPLE_COURSES = [
     {

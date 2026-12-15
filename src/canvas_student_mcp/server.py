@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 
 from canvas_student_mcp.client import CanvasClient
 from canvas_student_mcp.config import Settings
-from canvas_student_mcp.courses import CourseResolver
+from canvas_student_mcp.course_resolver import CourseResolver
 
 READ_ONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
