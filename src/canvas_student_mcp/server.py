@@ -1,16 +1,20 @@
 """Read-only Canvas LMS MCP server for students (stdio transport)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from canvas_student_mcp.client import CanvasClient
+from canvas_student_mcp.client import CanvasAPIError, CanvasClient
 from canvas_student_mcp.config import Settings
-from canvas_student_mcp.course_resolver import CourseResolver
+from canvas_student_mcp.course_resolver import CourseResolutionError, CourseResolver
+from canvas_student_mcp.formatting import html_to_markdown
 
 READ_ONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -60,10 +64,141 @@ async def list_my_courses(
     Set refresh=True only if you recently added/dropped a course during this session.
     """
     app = _get_app(ctx)
-    courses = await app.resolver.list_courses(force_refresh=refresh)
+    try:
+        courses = await app.resolver.list_courses(force_refresh=refresh)
+    except CanvasAPIError as exc:
+        raise ToolError(str(exc)) from exc
+
     return {
         "count": len(courses),
         "courses": [asdict(course) for course in courses],
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_course_syllabus(
+    ctx: Context,
+    course: str,
+) -> dict[str, Any]:
+    """Fetch a course's Canvas syllabus converted to clean Markdown.
+
+    `course` accepts a Canvas ID, full course code, short code (e.g. "MAT237"),
+    course number (e.g. "237"), or course name.
+    """
+    app = _get_app(ctx)
+    try:
+        resolved = await app.resolver.resolve(course)
+        raw = await app.client.get(
+            f"/courses/{resolved.id}",
+            params={"include[]": "syllabus_body"},
+        )
+    except (CourseResolutionError, CanvasAPIError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    syllabus_md = html_to_markdown(raw.get("syllabus_body"))
+    return {
+        "course": asdict(resolved),
+        "has_syllabus": bool(syllabus_md),
+        "syllabus_markdown": syllabus_md or "No syllabus posted on Canvas for this course.",
+    }
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_weekly_briefing(
+    ctx: Context,
+    days: int = 7,
+) -> dict[str, Any]:
+    """Summarize upcoming work, missing submissions, and recent announcements.
+
+    Combines Canvas planner items (next `days` days), missing submissions,
+    and announcements posted in the past `days` days into one structured briefing.
+    """
+    if not 1 <= days <= 30:
+        raise ToolError("`days` must be between 1 and 30.")
+
+    app = _get_app(ctx)
+    now = datetime.now(timezone.utc)
+    upcoming_end = now + timedelta(days=days)
+    announcements_start = now - timedelta(days=days)
+
+    try:
+        courses = await app.resolver.list_courses()
+        course_code_by_id = {c.id: c.course_code for c in courses}
+        context_codes = [f"course_{c.id}" for c in courses]
+
+        async def _fetch_announcements() -> list[Any]:
+            if not context_codes:
+                return []
+            return await app.client.get_paginated(
+                "/announcements",
+                params={
+                    "context_codes[]": context_codes,
+                    "start_date": announcements_start.isoformat(),
+                    "end_date": now.isoformat(),
+                },
+            )
+
+        raw_planner, raw_missing, raw_announcements = await asyncio.gather(
+            app.client.get_paginated(
+                "/planner/items",
+                params={
+                    "start_date": now.isoformat(),
+                    "end_date": upcoming_end.isoformat(),
+                    "filter": "incomplete_items",
+                },
+            ),
+            app.client.get_paginated("/users/self/missing_submissions"),
+            _fetch_announcements(),
+        )
+    except CanvasAPIError as exc:
+        raise ToolError(str(exc)) from exc
+
+    upcoming = [
+        {
+            "course_code": course_code_by_id.get(
+                str(item.get("course_id", "")), item.get("context_name", "")
+            ),
+            "type": item.get("plannable_type"),
+            "title": (item.get("plannable") or {}).get("title"),
+            "due_at": item.get("plannable_date"),
+            "points_possible": (item.get("plannable") or {}).get("points_possible"),
+            "submitted": bool((item.get("submissions") or {}).get("submitted")),
+        }
+        for item in raw_planner
+    ]
+
+    missing = [
+        {
+            "course_code": course_code_by_id.get(str(item.get("course_id", "")), ""),
+            "assignment_id": str(item.get("id", "")),
+            "title": item.get("name"),
+            "due_at": item.get("due_at"),
+            "points_possible": item.get("points_possible"),
+        }
+        for item in raw_missing
+    ]
+
+    announcements = [
+        {
+            "course_code": course_code_by_id.get(
+                str(item.get("context_code", "")).removeprefix("course_"), ""
+            ),
+            "title": item.get("title"),
+            "posted_at": item.get("posted_at"),
+            "preview_markdown": html_to_markdown(item.get("message"), max_chars=500),
+        }
+        for item in raw_announcements
+    ]
+
+    return {
+        "window_days": days,
+        "generated_at": now.isoformat(),
+        "upcoming_count": len(upcoming),
+        "missing_count": len(missing),
+        "announcements_count": len(announcements),
+        "upcoming": upcoming,
+        "missing_submissions": missing,
+        "recent_announcements": announcements,
     }
 
 
