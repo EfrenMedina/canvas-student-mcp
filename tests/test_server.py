@@ -12,6 +12,8 @@ from canvas_student_mcp.config import Settings
 from canvas_student_mcp.course_resolver import CourseResolver
 from canvas_student_mcp.server import (
     AppContext,
+    course_syllabus_resource,
+    exam_countdown,
     get_assignment_details,
     get_course_announcements,
     get_course_modules,
@@ -21,6 +23,7 @@ from canvas_student_mcp.server import (
     list_course_files,
     list_my_courses,
     mcp,
+    study_plan,
 )
 
 COURSES_PARAMS = {
@@ -531,3 +534,60 @@ async def test_list_course_files_returns_metadata_and_handles_403(
     assert found["count"] == 1
     assert found["files"][0]["updated_at"] == "2026-12-07T09:00:00Z"
     assert "get_course_modules" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_resource_template_and_prompts_are_registered() -> None:
+    templates = await mcp.list_resource_templates()
+    prompts = await mcp.list_prompts()
+
+    assert any(
+        str(t.uri_template) == "canvas://courses/{course}/syllabus" for t in templates
+    )
+    prompt_names = {p.name for p in prompts}
+    assert {"study_plan", "exam_countdown"}.issubset(prompt_names)
+    assert "get_study_briefing(days=14)" in study_plan(days=14)
+    assert "MAT237" in exam_countdown(course="MAT237")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_course_syllabus_resource_formats_markdown(
+    test_settings: Settings,
+) -> None:
+    respx.get("https://canvas.test/api/v1/courses", params=COURSES_PARAMS).mock(
+        return_value=httpx.Response(200, json=SAMPLE_COURSES)
+    )
+    respx.get(
+        "https://canvas.test/api/v1/courses/101",
+        params={"include[]": "syllabus_body"},
+    ).mock(
+        return_value=httpx.Response(
+            200, json={"id": "101", "syllabus_body": "<p>Short note.</p>"}
+        )
+    )
+    respx.get(
+        "https://canvas.test/api/v1/courses/101/files",
+        params={"per_page": "25"},
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "9001",
+                    "display_name": "Course_Outline.pdf",
+                    "content-type": "application/pdf",
+                    "size": 1000,
+                    "updated_at": "2026-09-01T00:00:00Z",
+                    "url": "https://canvas.test/files/9001",
+                }
+            ],
+        )
+    )
+
+    async with CanvasClient(test_settings) as client:
+        ctx = _make_ctx(AppContext(client=client, resolver=CourseResolver(client)))
+        markdown = await course_syllabus_resource("237", ctx)  # type: ignore[arg-type]
+
+    assert "# MAT237Y1 Y" in markdown
+    assert "Course_Outline.pdf" in markdown

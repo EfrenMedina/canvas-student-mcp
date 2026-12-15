@@ -508,6 +508,48 @@ async def list_course_files(
     }
 
 
+@mcp.resource("canvas://courses/{course}/syllabus", mime_type="text/markdown")
+async def course_syllabus_resource(course: str, ctx: Context) -> str:
+    """Attach a course's Canvas syllabus as a read-only Markdown resource."""
+    result = await get_course_syllabus(ctx, course=course)
+    header = f"# {result['course']['course_code']} — {result['course']['name']}\n\n"
+    body = result["syllabus_markdown"]
+    candidates = result["candidate_course_files"]
+    if candidates:
+        file_lines = "\n".join(
+            f"- {f['display_name']} (id={f['id']})" for f in candidates
+        )
+        body += f"\n\n## Candidate Course Files\n{file_lines}"
+    return header + body
+
+
+@mcp.prompt()
+def study_plan(days: int = 7) -> str:
+    """Build a prioritized study plan from your upcoming Canvas deadlines and missing work."""
+    return (
+        f"Call `get_study_briefing(days={days})` to inspect my upcoming Canvas work, "
+        "missing submissions, and recent announcement titles. "
+        "For any high-weight or urgent assignment, call `get_assignment_details` to read the "
+        "full instructions and rubric, and call `get_course_announcements` for any announcement "
+        "title that mentions exams, deadlines, or policy changes. "
+        "Then create a realistic day-by-day study plan prioritized by urgency and weight. "
+        "Help me plan and understand concepts, but never write or solve graded work for me."
+    )
+
+
+@mcp.prompt()
+def exam_countdown(course: str) -> str:
+    """Build an exam review plan for a specific course using syllabus, modules, and grades."""
+    return (
+        f"Prepare an exam review roadmap for `{course}`:\n"
+        f"1. Call `get_course_syllabus(course=\"{course}\")` to check exam weights, coverage, and course AI policy.\n"
+        f"2. Call `get_course_modules(course=\"{course}\")` to list all covered topics and readings.\n"
+        f"3. Call `get_my_grades_summary(course=\"{course}\")` to spot lower-scoring assignments/topics to prioritize.\n"
+        "Output a structured topic checklist ordered from weakest/highest-weight to strongest, "
+        "plus suggested active-recall practice steps."
+    )
+
+
 def main() -> None:
     """Run the MCP server over stdio."""
     mcp.run(transport="stdio")
