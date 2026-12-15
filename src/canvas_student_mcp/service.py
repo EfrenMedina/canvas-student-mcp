@@ -3,19 +3,32 @@
 import asyncio
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+import hashlib
+from pathlib import Path
+import re
 from typing import Any
 
 from canvas_student_mcp.client import CanvasAPIError, CanvasClient
 from canvas_student_mcp.course_resolver import CourseResolver
 from canvas_student_mcp.formatting import html_to_markdown
 
+_SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
 
 class CanvasService:
     """High-level read-only student queries over CanvasClient and CourseResolver."""
 
-    def __init__(self, client: CanvasClient, resolver: CourseResolver) -> None:
+    def __init__(
+        self,
+        client: CanvasClient,
+        resolver: CourseResolver,
+        cache_dir: Path | None = None,
+        max_file_bytes: int = 25 * 1024 * 1024,
+    ) -> None:
         self._client = client
         self._resolver = resolver
+        self._cache_dir = cache_dir or (Path.home() / ".cache" / "canvas-student-mcp")
+        self._max_file_bytes = max_file_bytes
 
     async def list_my_courses(self, refresh: bool = False) -> dict[str, Any]:
         """List active Canvas courses with IDs, codes, names, and term labels."""
@@ -393,4 +406,71 @@ class CanvasService:
             "course": asdict(resolved),
             "count": len(files),
             "files": files,
+        }
+
+    async def get_course_page(
+        self, course: str, page_url: str | None = None
+    ) -> dict[str, Any]:
+        """Fetch a course's Front Page (homepage) or a specific Canvas Wiki Page as Markdown."""
+        resolved = await self._resolver.resolve(course)
+        endpoint = (
+            f"/courses/{resolved.id}/front_page"
+            if not page_url
+            else f"/courses/{resolved.id}/pages/{page_url.strip().lstrip('/')}"
+        )
+
+        try:
+            raw = await self._client.get(endpoint)
+        except CanvasAPIError as exc:
+            if exc.status_code == 404 and not page_url:
+                raise CanvasAPIError(
+                    404,
+                    f"{resolved.course_code} does not use a Wiki Front Page; "
+                    "try get_course_syllabus, get_course_modules, or list_course_files instead.",
+                ) from exc
+            raise
+
+        return {
+            "course": asdict(resolved),
+            "page_url": raw.get("url"),
+            "title": raw.get("title"),
+            "updated_at": raw.get("updated_at"),
+            "body_markdown": html_to_markdown(raw.get("body")),
+        }
+
+    async def fetch_canvas_file(self, file_id: str) -> dict[str, Any]:
+        """Fetch file metadata by ID, download to local cache, and return local_path + sha256."""
+        cleaned_id = file_id.strip()
+        if not cleaned_id:
+            raise ValueError("`file_id` cannot be empty.")
+
+        meta = await self._client.get(f"/files/{cleaned_id}")
+        size_bytes = meta.get("size")
+        if isinstance(size_bytes, int) and size_bytes > self._max_file_bytes:
+            raise ValueError(
+                f"File '{meta.get('display_name')}' ({size_bytes} bytes) exceeds "
+                f"limit ({self._max_file_bytes} bytes)."
+            )
+
+        download_url = meta.get("url")
+        if not download_url:
+            raise CanvasAPIError(404, f"No download URL available for file {cleaned_id}.")
+
+        display_name = str(meta.get("display_name") or meta.get("filename") or f"file_{cleaned_id}")
+        safe_name = _SAFE_FILENAME_RE.sub("_", display_name).strip("._") or f"file_{cleaned_id}"
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        local_path = self._cache_dir / f"{cleaned_id}_{safe_name}"
+
+        data = await self._client.download_bytes(download_url, max_bytes=self._max_file_bytes)
+        local_path.write_bytes(data)
+        sha256 = hashlib.sha256(data).hexdigest()
+
+        return {
+            "file_id": str(meta.get("id", cleaned_id)),
+            "display_name": display_name,
+            "content_type": meta.get("content-type"),
+            "size_bytes": len(data),
+            "updated_at": meta.get("updated_at"),
+            "sha256": sha256,
+            "local_path": str(local_path),
         }

@@ -41,6 +41,7 @@ class CanvasClient:
         
         self._semaphore: asyncio.Semaphore = asyncio.Semaphore(settings.canvas_max_concurrent)
         self._max_attempts: int = settings.canvas_max_attempts
+        self._timeout: float = settings.canvas_timeout_seconds
         self._client: httpx.AsyncClient = httpx.AsyncClient(base_url = settings.api_base_url,
                                             headers = {"Authorization": f"Bearer {settings.canvas_api_token.get_secret_value()}",
                                                         "Accept": "application/json+canvas-string-ids"},
@@ -137,3 +138,28 @@ class CanvasClient:
             url = next_link["url"] if next_link else None
 
         return items
+
+    async def download_bytes(self, url: str, max_bytes: int) -> bytes:
+        """Download a Canvas signed file URL via GET without leaking Bearer auth to S3/CDN."""
+        async with self._semaphore:
+            async with httpx.AsyncClient(
+                timeout=max(self._timeout, 30.0),
+                follow_redirects=True,
+            ) as download_client:
+                async with download_client.stream("GET", url) as response:
+                    if response.status_code >= 400:
+                        raise CanvasAPIError(
+                            response.status_code,
+                            f"Failed to download file from {url}",
+                        )
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise CanvasAPIError(
+                                413,
+                                f"File exceeds maximum allowed size ({max_bytes} bytes).",
+                            )
+                        chunks.append(chunk)
+                    return b"".join(chunks)

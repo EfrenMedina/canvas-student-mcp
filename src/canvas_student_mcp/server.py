@@ -28,7 +28,12 @@ async def app_lifespan(_server: MCPServer) -> AsyncIterator[CanvasService]:
     """Create one CanvasClient + CourseResolver + CanvasService for the server's lifetime."""
     settings = Settings()
     async with CanvasClient(settings) as client:
-        yield CanvasService(client=client, resolver=CourseResolver(client))
+        yield CanvasService(
+            client=client,
+            resolver=CourseResolver(client),
+            cache_dir=settings.canvas_cache_dir,
+            max_file_bytes=settings.canvas_max_file_bytes,
+        )
 
 
 mcp = MCPServer(
@@ -127,6 +132,34 @@ async def list_course_files(
 ) -> dict[str, Any]:
     """List downloadable files in a course with IDs, sizes, and updated_at timestamps."""
     return await _run(_service(ctx).list_course_files(course=course, search=search))
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def get_course_page(
+    ctx: Context,
+    course: str,
+    page_url: str | None = None,
+) -> dict[str, Any]:
+    """Fetch a course's Homepage (Front Page) or a specific linked Wiki Page as Markdown.
+
+    Omit `page_url` to read the course homepage (useful when syllabi, textbooks, or
+    past exams are linked in tables on the front page). Pass a Canvas page slug to
+    follow a linked wiki page.
+    """
+    return await _run(_service(ctx).get_course_page(course=course, page_url=page_url))
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+async def fetch_canvas_file(
+    ctx: Context,
+    file_id: str,
+) -> dict[str, Any]:
+    """Download a Canvas file by ID to the local cache and return its local_path and sha256.
+
+    Works even when a course disables the Files tab (403), as long as the file ID
+    was linked from a course homepage, syllabus, or module.
+    """
+    return await _run(_service(ctx).fetch_canvas_file(file_id=file_id))
 
 
 @mcp.resource("canvas://courses/{course}/syllabus", mime_type="text/markdown")
