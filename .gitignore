@@ -17,3 +17,4 @@ wheels/
 # Testing & OS
 .pytest_cache/
 .DS_Store
+.idea/
