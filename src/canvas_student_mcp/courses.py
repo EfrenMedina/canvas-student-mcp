@@ -25,6 +25,7 @@ class CourseSummary:
     id: str
     course_code: str
     name: str
+    term: str | None = None
 
 
 class CourseResolutionError(Exception):
@@ -47,13 +48,14 @@ class CourseResolver:
         if self._courses is None or force_refresh:
             raw_courses = await self._client.get_paginated(
                 "/courses",
-                params={"enrollment_state": "active"},
+                params={"enrollment_state": "active", "include[]": "term"},
             )
             self._courses = [
                 CourseSummary(
                     id=str(course["id"]),
                     course_code=str(course.get("course_code", "")),
                     name=str(course.get("name", "")),
+                    term=(course.get("term") or {}).get("name"),
                 )
                 for course in raw_courses
                 if "id" in course and (course.get("course_code") or course.get("name"))
