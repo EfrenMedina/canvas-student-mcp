@@ -29,7 +29,6 @@ class CanvasClient:
     429 rate-limit retries, and Link-header pagination.
     """
     
-    # Maybe should move max_concurrent to a CONFIG var
     def __init__(self, settings: Settings) -> None:
         """Initialize the concurrency semaphore and underlying httpx.AsyncClient.
 

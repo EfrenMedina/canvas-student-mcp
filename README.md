@@ -1,13 +1,13 @@
 # canvas-student-mcp
 
-A lean, strictly **read-only** Model Context Protocol (MCP) server for students using Canvas LMS (e.g., UofT Quercus).
+A lean, strictly **read-only** Model Context Protocol (MCP) server for students using Canvas LMS.
 
 General-purpose Canvas MCP servers expose 100+ thin REST wrappers that crowd the model's context window and degrade tool selection. `canvas-student-mcp` exposes **10 workflow-shaped student tools**, **1 MCP resource**, and **2 study prompts**, following a **Summary + Detail** pattern: compact overviews for scanning, and full uncapped Markdown or locally cached files on demand.
 
 ## Architecture
 
 ```text
-MCP Host (Antigravity / Claude Desktop / Course Learning Harness)
+MCP Host (Claude Desktop / Antigravity / Cursor / Custom Agent)
         │  stdio (JSON-RPC)
         ▼
   server.py        Thin MCP adapter (10 Tools + 1 Resource + 2 Prompts)
@@ -30,6 +30,14 @@ course_resolver.py     formatting.py
  Canvas LMS REST API (/api/v1)
 ```
 
+## Design Decisions
+
+- **10 workflow tools instead of 100+ REST wrappers:** Reduces tool-schema context overhead and improves LLM tool-selection accuracy for student workflows.
+- **Summary + Detail progressive disclosure:** `get_study_briefing` returns compact upcoming items and title-only announcements with IDs; detail tools (`get_assignment_details`, `get_course_announcements`, `fetch_canvas_file`) load full uncapped Markdown or cached PDFs only when needed.
+- **Defense-in-depth read-only enforcement:** Because Canvas Personal Access Tokens do not offer a server-side read-only scope, `CanvasClient` only implements HTTP `GET`, exposes zero write methods, and automated contract tests fail CI if any tool omits `ToolAnnotations(readOnlyHint=True, destructiveHint=False)`.
+- **Safe file downloads & privacy:** `fetch_canvas_file` strips the `Authorization: Bearer` header when following signed CDN/S3 download URLs, enforces a configurable size cap (default 25 MB), returns `local_path` + `sha256` for downstream indexing, and tools strip author PII from announcements.
+- **University-agnostic course resolution:** `CourseResolver` lazily caches active courses in memory, parses leading department + course number while ignoring campus/term suffixes, and raises explicit ambiguity errors instead of silently guessing.
+
 ## Tools, Resources & Prompts
 
 | Primitive | Name | Purpose |
@@ -48,13 +56,6 @@ course_resolver.py     formatting.py
 | Prompt | `study_plan` | Prioritized day-by-day plan from upcoming deadlines & announcements |
 | Prompt | `exam_countdown` | Topic checklist weighted by syllabus, modules, and past grades |
 
-## Read-Only & Privacy Guarantees
-
-- **GET-only HTTP client:** Canvas Personal Access Tokens do not have a server-side read-only scope, so `CanvasClient` only implements HTTP `GET` and exposes zero write methods.
-- **Read-only MCP contract:** Every tool declares `ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)`, enforced by automated tests.
-- **Local `stdio` transport:** Runs locally on your machine; your token and grades never pass through a hosted third-party server.
-- **Field allowlisting:** Tools drop noisy admin fields and strip author names/emails from announcements.
-
 ## Setup
 
 Requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
@@ -64,11 +65,23 @@ uv sync
 cp .env.example .env
 ```
 
-Edit `.env` with your Canvas URL (e.g. `https://q.utoronto.ca`) and a Personal Access Token (**Account → Settings → Approved Integrations → + New Access Token**).
+Edit `.env` with your Canvas base URL (e.g. `https://your-school.instructure.com`) and a Personal Access Token (**Account → Settings → Approved Integrations → + New Access Token**).
+
+### Configuration
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `CANVAS_BASE_URL` | Yes | — | Institution Canvas URL (`https://...`) |
+| `CANVAS_API_TOKEN` | Yes | — | Canvas Personal Access Token (`SecretStr`) |
+| `CANVAS_TIMEOUT_SECONDS` | No | `15.0` | HTTP request timeout in seconds |
+| `CANVAS_MAX_CONCURRENT` | No | `2` | Max concurrent Canvas requests (avoids leaky-bucket penalties) |
+| `CANVAS_MAX_ATTEMPTS` | No | `3` | Retry attempts on `429` rate limits |
+| `CANVAS_CACHE_DIR` | No | `~/.cache/canvas-student-mcp` | Local cache directory for `fetch_canvas_file` |
+| `CANVAS_MAX_FILE_BYTES` | No | `26214400` (25 MB) | Max downloadable file size |
 
 ## Testing
 
-All tests run 100% offline using `pytest` and `respx` HTTP mocks:
+All 36 unit and contract tests run 100% offline using `pytest` and `respx` HTTP mocks:
 
 ```bash
 uv run pytest -v
@@ -82,13 +95,13 @@ npx @modelcontextprotocol/inspector uv run --directory /path/to/canvas-student-m
 
 ## Connecting to an MCP Host
 
-Add to your MCP client configuration:
+Add to your MCP client configuration (use the full path to `uv`, e.g. `~/.local/bin/uv`, if your GUI client does not inherit your shell `PATH`):
 
 ```json
 {
   "mcpServers": {
     "canvas-student": {
-      "command": "uv",
+      "command": "/path/to/uv",
       "args": [
         "run",
         "--directory",
@@ -99,3 +112,7 @@ Add to your MCP client configuration:
   }
 }
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
