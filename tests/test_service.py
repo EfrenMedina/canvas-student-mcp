@@ -1,5 +1,8 @@
 """Offline unit tests for CanvasService (no MCP Context mocking needed)."""
 
+import hashlib
+from pathlib import Path
+
 import httpx
 import pytest
 import respx
@@ -500,3 +503,113 @@ async def test_list_course_files_returns_metadata_and_handles_403(
     assert found["count"] == 1
     assert found["files"][0]["updated_at"] == "2026-12-07T09:00:00Z"
     assert "get_course_modules" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_course_page_front_page_named_page_and_404_hint(
+    test_settings: Settings,
+) -> None:
+    respx.get("https://canvas.test/api/v1/courses", params=COURSES_PARAMS).mock(
+        return_value=httpx.Response(200, json=SAMPLE_COURSES)
+    )
+    respx.get("https://canvas.test/api/v1/courses/103/front_page").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "url": "home",
+                "title": "CSC236 Home",
+                "updated_at": "2026-12-09T12:00:00Z",
+                "body": '<table><tr><td><a href="/courses/103/files/9001">Chapter 8 (full)</a></td></tr></table>',
+            },
+        )
+    )
+    respx.get("https://canvas.test/api/v1/courses/103/pages/exam-info").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "url": "exam-info",
+                "title": "Exam Info",
+                "updated_at": "2026-12-10T12:00:00Z",
+                "body": "<p>No aids permitted.</p>",
+            },
+        )
+    )
+    respx.get("https://canvas.test/api/v1/courses/101/front_page").mock(
+        return_value=httpx.Response(404, text="Not Found")
+    )
+
+    async with CanvasClient(test_settings) as client:
+        service = CanvasService(client, CourseResolver(client))
+        home = await service.get_course_page("236")
+        subpage = await service.get_course_page("236", page_url="exam-info")
+        with pytest.raises(CanvasAPIError) as exc_info:
+            await service.get_course_page("237")
+
+    assert "[Chapter 8 (full)](/courses/103/files/9001)" in home["body_markdown"]
+    assert "No aids permitted." in subpage["body_markdown"]
+    assert "get_course_modules" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_fetch_canvas_file_downloads_to_cache_with_sha256(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    pdf_bytes = b"%PDF-1.4 fake textbook bytes"
+    download_url = "https://files-cdn.test/download/9001?verifier=abc"
+
+    respx.get("https://canvas.test/api/v1/files/9001").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "9001",
+                "display_name": "Chapter 8 (full).pdf",
+                "content-type": "application/pdf",
+                "size": len(pdf_bytes),
+                "updated_at": "2026-12-09T10:00:00Z",
+                "url": download_url,
+            },
+        )
+    )
+    dl_route = respx.get(download_url).mock(
+        return_value=httpx.Response(200, content=pdf_bytes)
+    )
+
+    async with CanvasClient(test_settings) as client:
+        service = CanvasService(client, CourseResolver(client), cache_dir=tmp_path)
+        result = await service.fetch_canvas_file("9001")
+
+    saved = Path(result["local_path"])
+    assert saved.exists()
+    assert saved.read_bytes() == pdf_bytes
+    assert result["sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
+    # Security check: Bearer token must NOT be sent to third-party CDN download URL
+    assert "Authorization" not in dl_route.calls.last.request.headers
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_fetch_canvas_file_rejects_oversized_file(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    respx.get("https://canvas.test/api/v1/files/9999").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "9999",
+                "display_name": "Lecture_Video.mp4",
+                "size": 50_000_000,
+                "url": "https://files-cdn.test/download/9999",
+            },
+        )
+    )
+
+    async with CanvasClient(test_settings) as client:
+        service = CanvasService(
+            client, CourseResolver(client), cache_dir=tmp_path, max_file_bytes=1024
+        )
+        with pytest.raises(ValueError) as exc_info:
+            await service.fetch_canvas_file("9999")
+
+    assert "exceeds limit" in str(exc_info.value)

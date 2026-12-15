@@ -2,7 +2,7 @@
 
 A lean, strictly **read-only** Model Context Protocol (MCP) server for students using Canvas LMS (e.g., UofT Quercus).
 
-General-purpose Canvas MCP servers expose 100+ thin REST wrappers that crowd the model's context window and degrade tool selection. `canvas-student-mcp` exposes **8 workflow-shaped student tools**, **1 MCP resource**, and **2 study prompts**, following a **Summary + Detail** pattern: compact overviews for scanning, and full uncapped Markdown on demand.
+General-purpose Canvas MCP servers expose 100+ thin REST wrappers that crowd the model's context window and degrade tool selection. `canvas-student-mcp` exposes **10 workflow-shaped student tools**, **1 MCP resource**, and **2 study prompts**, following a **Summary + Detail** pattern: compact overviews for scanning, and full uncapped Markdown or locally cached files on demand.
 
 ## Architecture
 
@@ -10,7 +10,7 @@ General-purpose Canvas MCP servers expose 100+ thin REST wrappers that crowd the
 MCP Host (Antigravity / Claude Desktop / Course Learning Harness)
         │  stdio (JSON-RPC)
         ▼
-  server.py        Thin MCP adapter (8 Tools + 1 Resource + 2 Prompts)
+  server.py        Thin MCP adapter (10 Tools + 1 Resource + 2 Prompts)
         │
         ▼
   service.py       CanvasService (student workflows, MCP-agnostic)
@@ -42,6 +42,8 @@ course_resolver.py     formatting.py
 | Tool | `get_course_announcements` | Full uncapped Markdown announcements for one course |
 | Tool | `get_my_grades_summary` | Overall scores across active courses, or per-assignment breakdown for one course |
 | Tool | `list_course_files` | Course files with IDs, sizes, and `updated_at` timestamps |
+| Tool | `get_course_page` | Course Homepage (Front Page) or linked Wiki Pages as Markdown (preserves tables & file links) |
+| Tool | `fetch_canvas_file` | Downloads a file by ID (even if Files tab is 403) to local cache and returns `local_path` + `sha256` |
 | Resource | `canvas://courses/{course}/syllabus` | Read-only Markdown syllabus document |
 | Prompt | `study_plan` | Prioritized day-by-day plan from upcoming deadlines & announcements |
 | Prompt | `exam_countdown` | Topic checklist weighted by syllabus, modules, and past grades |

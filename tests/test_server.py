@@ -12,7 +12,7 @@ from canvas_student_mcp.server import _run, exam_countdown, mcp, study_plan
 async def test_all_registered_tools_are_strictly_read_only() -> None:
     """Every MCP tool must declare readOnlyHint=True and destructiveHint=False."""
     tools = await mcp.list_tools()
-    assert len(tools) == 8
+    assert len(tools) == 10
     for tool in tools:
         assert tool.annotations is not None, f"Tool {tool.name} missing ToolAnnotations"
         assert tool.annotations.read_only_hint is True, f"Tool {tool.name} must be read-only"
