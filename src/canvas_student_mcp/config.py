@@ -5,6 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     canvas_base_url: HttpUrl
     canvas_api_token: SecretStr
+    canvas_timeout_seconds: float = 15.0
+    canvas_max_concurrent: int = 2
+    canvas_max_attempts: int = 3
 
     model_config = SettingsConfigDict(
         env_file=".env",
